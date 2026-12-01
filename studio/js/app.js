@@ -73,9 +73,29 @@
       setup: 'Create your Studio login once. You will get an email to confirm your address. Only the owners\' email addresses (on the owner list) can open the Studio.',
       reset: 'Enter your email and we will send a link to choose a new password.'
     }[tab];
+    var emailTab = tab === 'magic' || tab === 'reset' || tab === 'setup';
     var submit = u.btn({ signin: 'Sign in', magic: 'Send my link', setup: 'Create my login', reset: 'Send reset link' }[tab], { kind: 'gold', cls: 'btn--block' });
     submit.type = 'submit';
-    var form = h('form', { class: 'auth__form', novalidate: true }, [h('p', { class: 'muted', text: intro })].concat(fields, [msg, submit]));
+    var hint = (tab === 'magic' || tab === 'reset') ? h('p', { class: 'muted', text: 'Know your password? Use "Sign in" instead — it does not need an email.' }) : null;
+    var form = h('form', { class: 'auth__form', novalidate: true }, [h('p', { class: 'muted', text: intro })].concat(fields, [msg, submit], hint ? [hint] : []));
+
+    /* Email cooldown: Supabase only lets the same address request an email once every 60 s, and the
+       project has an hourly cap on all auth emails. Hold the button so repeat taps do not burn the quota. */
+    var COOL = 'dp:studio:emailCooldownUntil';
+    var label = submit.textContent, coolTimer = null;
+    function coolLeft() { var t = 0; try { t = +localStorage.getItem(COOL) || 0; } catch (x) {} return Math.max(0, Math.ceil((t - Date.now()) / 1000)); }
+    function startCool(sec) { try { localStorage.setItem(COOL, String(Date.now() + sec * 1000)); } catch (x) {} tickCool(); }
+    function tickCool() {
+      if (!emailTab) return;
+      clearTimeout(coolTimer);
+      var left = coolLeft();
+      if (left > 0) {
+        submit.disabled = true;
+        submit.textContent = left > 90 ? 'Email paused — about ' + Math.ceil(left / 60) + ' min' : 'Wait ' + left + 's to resend';
+        coolTimer = setTimeout(function () { if (document.body.contains(submit)) tickCool(); }, 1000);
+      } else { submit.disabled = false; submit.textContent = label; }
+    }
+    tickCool();
     form.addEventListener('submit', function (e) {
       e.preventDefault();
       var em = email.value.trim().toLowerCase();
@@ -86,10 +106,12 @@
         if (pw.value !== pw2.value) { say('The two passwords do not match.', 'err'); pw2.focus(); return; }
       }
       if (tab === 'signin' && !pw.value) { say('Please enter your password.', 'err'); pw.focus(); return; }
+      if (emailTab && coolLeft() > 0) { tickCool(); return; }
       submit.disabled = true; say('One moment…');
       var p = tab === 'signin' ? B.signIn(em, pw.value) : tab === 'magic' ? B.magicLink(em) : tab === 'setup' ? B.signUp(em, pw.value) : B.resetPassword(em);
       p.then(function (data) {
         submit.disabled = false;
+        if (emailTab) startCool(60);
         if (tab === 'signin') { say('Signed in.', 'ok'); return checkAdmin(); }
         if (tab === 'magic') say('Check your inbox for the sign-in link. It works once and expires soon.', 'ok');
         if (tab === 'reset') say('If that email has a Studio login, a reset link is on its way.', 'ok');
@@ -104,7 +126,18 @@
         if (/confirm/i.test(m)) m = 'Please confirm your email first — open the link in the email we sent you.';
         else if (/invalid login/i.test(m)) m = 'That email and password do not match. Try again, or use "Forgot password".';
         else if (/signups not allowed|user not found|otp/i.test(m) && tab === 'magic') m = 'No Studio login exists for that email yet. Use "First-time setup" first.';
-        else if (/rate limit|too many/i.test(m)) m = 'Too many attempts — please wait a minute and try again.';
+        else if (err.code === 'over_email_send_rate_limit' || /email rate limit/i.test(m)) {
+          // Project-wide hourly cap on auth emails (very low on Supabase's built-in mailer).
+          m = 'The Studio has hit its email limit for now — no more sign-in or reset emails can go out for up to an hour. If you know your password, use "Sign in" (no email needed). Otherwise try again later.';
+          if (emailTab) startCool(15 * 60);
+        }
+        else if (/only request this after (\d+) seconds?/i.test(m)) {
+          // Per-address cooldown between emails.
+          var secs = +m.match(/after (\d+) seconds?/i)[1] || 60;
+          m = 'An email was sent to this address moments ago. Check your inbox (and spam) — you can ask again in ' + secs + ' seconds.';
+          if (emailTab) startCool(secs);
+        }
+        else if (err.status === 429 || /rate limit|too many/i.test(m)) m = 'Too many sign-in attempts from this device. Please wait a few minutes and try again.';
         say(m, 'err');
       });
     });
