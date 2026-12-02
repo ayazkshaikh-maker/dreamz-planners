@@ -26,7 +26,15 @@
       Promise.resolve(p).then(function (v) { clearTimeout(t); res(v); }, function (e) { clearTimeout(t); rej(e); });
     });
   }
-  function ok(res) { if (res && res.error) throw new Error(res.error.message || String(res.error)); return res ? res.data : null; }
+  function ok(res) {
+    if (res && res.error) {
+      var err = new Error(res.error.message || String(res.error));
+      err.code = res.error.code || '';      // e.g. 'over_email_send_rate_limit', 'over_request_rate_limit'
+      err.status = res.error.status || 0;   // 429 for rate limits
+      throw err;
+    }
+    return res ? res.data : null;
+  }
   B.timeout = timeout;
 
   /* Decide the mode. Practice mode is forced with ?local=1 (or chosen on the sign-in screen). */
